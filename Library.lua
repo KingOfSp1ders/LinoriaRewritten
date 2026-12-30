@@ -3592,6 +3592,8 @@ function Library:CreateWindow(...)
                 -- TODO: add cursor fade?
                 local State = InputService.MouseIconEnabled;
 
+                if InputService.TouchEnabled and not InputService.KeyboardEnabled then return end
+
                 local Cursor = Drawing.new('Triangle');
                 Cursor.Thickness = 1;
                 Cursor.Filled = true;
@@ -3603,7 +3605,7 @@ function Library:CreateWindow(...)
                 CursorOutline.Color = Color3.new(0, 0, 0);
                 CursorOutline.Visible = true;
 
-                while Toggled and ScreenGui.Parent and Library.ShowCustomCursor do
+                while Toggled and ScreenGui.Parent and Library.ShowCustomCursor and not (InputService.TouchEnabled and not InputService.KeyboardEnabled) do
                     InputService.MouseIconEnabled = false;
 
                     local mPos = InputService:GetMouseLocation();
