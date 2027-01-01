@@ -1247,6 +1247,10 @@ do
 
                 local Key = KeyPicker.Value;
 
+                if not Library:ModifiersHeld(KeyPicker.Modifiers) then
+                    return false
+                end
+
                 if Key == 'MB1' or Key == 'MB2' then
                     return Key == 'MB1' and InputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
                         or Key == 'MB2' and InputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2);
@@ -1260,7 +1264,8 @@ do
 
         function KeyPicker:SetValue(Data)
             local Key, Mode = Data[1], Data[2] or KeyPicker.Mode;
-            DisplayLabel.Text = Key;
+            KeyPicker.Modifiers = Data[3] or {};
+            DisplayLabel.Text = Library:KeyText(Key, KeyPicker.Modifiers);
             KeyPicker.Value = Key;
             ModeButtons[Mode]:Select();
             KeyPicker:Update();
@@ -1328,10 +1333,20 @@ do
                         Key = KeyPicker.Value;
                     end;
 
+                    if Input.UserInputType == Enum.UserInputType.Keyboard then
+                        if Key == 'Escape' or Key == 'Backspace' then Key = 'None' end
+                        if Library:IsModifier(Key) then
+                            while Picking and InputService:IsKeyDown(Input.KeyCode) do wait() end
+                            if not Picking then return end
+                        end
+                    end
+                    if not Library:KeyAllowed(Info, Key) then return end
+
                     Break = true;
                     Picking = false;
 
-                    DisplayLabel.Text = Key;
+                    KeyPicker.Modifiers = Key == 'None' and {} or Library:HeldModifiers(Key);
+                    DisplayLabel.Text = Library:KeyText(Key, KeyPicker.Modifiers);
                     KeyPicker.Value = Key;
 
                     Library:SafeCallback(KeyPicker.ChangedCallback, Input.KeyCode or Input.UserInputType)
@@ -1351,7 +1366,8 @@ do
                 if KeyPicker.Mode == 'Toggle' or KeyPicker.Mode == 'Press' then
                     local Key = KeyPicker.Value;
 
-                    if Key == 'MB1' or Key == 'MB2' then
+                    if not Library:ModifiersHeld(KeyPicker.Modifiers) then
+                    elseif Key == 'MB1' or Key == 'MB2' then
                         if Key == 'MB1' and Input.UserInputType == Enum.UserInputType.MouseButton1
                         or Key == 'MB2' and Input.UserInputType == Enum.UserInputType.MouseButton2 then
                             KeyPicker.Toggled = not KeyPicker.Toggled
@@ -2177,6 +2193,10 @@ do
         end;
 
         SliderInner.InputBegan:Connect(function(Input)
+            if not Slider.Disabled and Info.AllowRightClickInput ~= false and Input.UserInputType == Enum.UserInputType.MouseButton2 then
+                Library:PromptSlider(Slider, SliderInner)
+            end
+
             if not Slider.Disabled and Library:IsClick(Input) and not Library:MouseIsOverOpenedFrame() then
                 local mPos = Mouse.X;
                 local gPos = Fill.Size.X.Offset;
@@ -2328,7 +2348,7 @@ do
             Library:AddToolTip(Info.Tooltip, DropdownOuter)
         end
 
-        local MAX_DROPDOWN_ITEMS = 8;
+        local MAX_DROPDOWN_ITEMS = Info.MaxVisibleDropdownItems or 8;
 
         local ListOuter = Library:Create('Frame', {
             BackgroundColor3 = Color3.new(0, 0, 0);
@@ -2343,7 +2363,7 @@ do
         end;
 
         local function RecalculateListSize(YSize)
-            ListOuter.Size = UDim2.fromOffset(DropdownOuter.AbsoluteSize.X, YSize or (MAX_DROPDOWN_ITEMS * 20 + 2))
+            ListOuter.Size = UDim2.fromOffset(math.max(DropdownOuter.AbsoluteSize.X, Dropdown.ListWidth or 0), YSize or (MAX_DROPDOWN_ITEMS * 20 + 2))
         end;
 
         RecalculateListPosition();
@@ -2399,13 +2419,13 @@ do
             if Info.Multi then
                 for Idx, Value in next, Values do
                     if Dropdown.Value[Value] then
-                        Str = Str .. tostring(Value) .. ', ';
+                        Str = Str .. Library:DropdownText(Info, Value, true) .. ', ';
                     end;
                 end;
 
                 Str = Str:sub(1, #Str - 2);
             else
-                Str = Dropdown.Value and tostring(Dropdown.Value) or '';
+                Str = Dropdown.Value and Library:DropdownText(Info, Dropdown.Value, true) or '';
             end;
 
             ItemList.Text = (Str == '' and '--' or Str);
@@ -2464,7 +2484,7 @@ do
                     Size = UDim2.new(1, -6, 1, 0);
                     Position = UDim2.new(0, 6, 0, 0);
                     TextSize = 14;
-                    Text = tostring(Value);
+                    Text = Library:DropdownText(Info, Value, false);
                     TextXAlignment = Enum.TextXAlignment.Left;
                     ZIndex = 25;
                     Parent = Button;
@@ -2474,6 +2494,8 @@ do
                     { BorderColor3 = 'AccentColor', ZIndex = 24 },
                     { BorderColor3 = 'OutlineColor', ZIndex = 23 }
                 );
+
+                if Dropdown.DisabledValues and table.find(Dropdown.DisabledValues, Value) then ButtonLabel.TextTransparency = 0.5 end
 
                 local Selected;
 
@@ -2496,6 +2518,7 @@ do
 
                 ButtonLabel.InputBegan:Connect(function(Input)
                     if Library:IsClick(Input) then
+                        if Dropdown.DisabledValues and table.find(Dropdown.DisabledValues, Value) then return end
                         local Try = not Selected;
 
                         if Dropdown:GetActiveValues() == 1 and (not Try) and (not Info.AllowNull) then
@@ -3714,7 +3737,7 @@ do
     Library.ShowCustomCursor = true
     Library.DraggableCount = 0
 
-    local Names = { DarkColor = 'Black', RedColor = 'RiskColor' }
+    local Names = { DarkColor = 'Black', RedColor = 'RiskColor', Red = 'RiskColor', DestructiveColor = 'RiskColor' }
     Library.Scheme = setmetatable({}, {
         __index = function(_, Key)
             if Key == 'WhiteColor' then return Color3.new(1, 1, 1) end
@@ -3792,6 +3815,16 @@ do
     end
 
     local function Finish(Element, Info, Labels)
+        Element.Changed = Element.Changed or Blank
+        function Element:AddSettings()
+            local Settings = Element.Groupbox:AddDependencyBox()
+            Settings:SetupDependencies({})
+            return Settings
+        end
+        function Element:RunChanged(...)
+            Library:SafeCallback(Element.Callback, Element.Value, ...)
+            Library:SafeCallback(Element.Changed, Element.Value, ...)
+        end
         function Element:SetDisabled(Disabled)
             Element.Disabled = Disabled
             Dim(Labels, Disabled)
@@ -3851,6 +3884,7 @@ do
         Label.Text = Text
         if not getmetatable(Label) then setmetatable(Label, BaseAddons) end
         Decorate(Label, self, Frames)
+        Label.Display = Blank
         if Idx then Library.Labels[Idx] = Label else table.insert(Library.Labels, Label) end
         if Visible == false then Label:SetVisible(false) end
         return Label
@@ -3858,6 +3892,18 @@ do
 
     local function WrapButton(Button, Params, Box, Frames)
         Decorate(Button, Box, Frames)
+        function Button:AddKeyPicker(Idx, Info)
+            Info = Copy(Info)
+            Info.Mode, Info.Modes, Info.SyncToggleState = 'Press', { 'Press' }, false
+            local Extra = Info.Callback
+            Info.Callback = function()
+                if not Button.Disabled then Library:SafeCallback(Params.Func, true) end
+                if Extra then Extra() end
+            end
+            setmetatable({ TextLabel = Button.Label, Addons = {} }, BaseAddons):AddKeyPicker(Idx, Info)
+            return Button
+        end
+        Button.SetIcon, Button.UpdateColors = Blank, Blank
         function Button:SetText(Text) Button.Text = Text; Button.Label.Text = Text end
 
         local RawSub = Button.AddButton
@@ -3922,7 +3968,21 @@ do
         if Info.ClearTextOnFocus == false then Box.ClearTextOnFocus = false end
 
         local RawSet = Input.SetValue
-        function Input:SetValue(Value) RawSet(Input, tostring(Value or '')) end
+        function Input:SetValue(Value)
+            Value = tostring(Value or '')
+            if Value == '' and Info.AllowEmpty == false then Value = tostring(Info.EmptyReset or '---') end
+            if Info.VerifyValue and not Info.VerifyValue(Value) then
+                Box.Text = Input.Value
+                return
+            end
+            RawSet(Input, Value)
+        end
+        if Info.ClearTextOnBlur then
+            Box.FocusLost:Connect(function(Enter)
+                if not Enter and Info.Finished then Box.Text = Input.Value end
+            end)
+        end
+        Input.UpdateColors = Blank
         function Input:SetText(Text) Frames[1].Text = Text end
 
         Finish(Input, Info, Find(Frames, 'TextLabel'))
@@ -3993,7 +4053,15 @@ do
     local RawDropdown = Elements.AddDropdown
     function Elements:AddDropdown(Idx, Info)
         Info = Copy(Info)
-        if not Info.SpecialType then Info.Values = Info.Values or {} end
+        if not Info.SpecialType then
+            Info.Values = Info.Values or {}
+            if Info.Values[1] == nil and next(Info.Values) ~= nil then
+                local Labels, Keys = Info.Values, {}
+                for Key in next, Labels do table.insert(Keys, Key) end
+                table.sort(Keys, function(A, B) return tostring(Labels[A]) < tostring(Labels[B]) end)
+                Info.Labels, Info.Values = Labels, Keys
+            end
+        end
         if Info.Default == nil then Info.AllowNull = true end
         Tip(Info)
 
@@ -4031,7 +4099,56 @@ do
             Dropdown:SetValues(List)
         end
         function Dropdown:SetText(Text) if not Info.Compact then Frames[1].Text = Text end end
-        Dropdown.SetDisabledValues, Dropdown.AddDisabledValues = Blank, Blank
+
+        local function Widest()
+            if not Info.AutoWidth then return end
+            local Width = 0
+            for _, Value in next, Dropdown.Values do
+                if type(Value) ~= 'table' then
+                    Width = math.max(Width, (Library:GetTextBounds(Library:DropdownText(Info, Value, false), Library.Font, 14)) + 16)
+                end
+            end
+            Dropdown.ListWidth = Width
+        end
+
+        local RawSetValues = Dropdown.SetValues
+        function Dropdown:SetValues(Values)
+            Values = Values or {}
+            if Values[1] == nil and next(Values) ~= nil and not Dropdown.SpecialType then
+                local Keys = {}
+                Info.Labels = Values
+                for Key in next, Values do table.insert(Keys, Key) end
+                table.sort(Keys, function(A, B) return tostring(Values[A]) < tostring(Values[B]) end)
+                Values = Keys
+            end
+            if Dropdown.Multi then
+                for Value in next, Dropdown.Value do
+                    if not table.find(Values, Value) then Dropdown.Value[Value] = nil end
+                end
+            elseif Dropdown.Value ~= nil and not table.find(Values, Dropdown.Value) then
+                Dropdown.Value = nil
+            end
+            Dropdown.Values = Values
+            Widest()
+            RawSetValues(Dropdown, Values)
+            Dropdown:Display()
+        end
+
+        function Dropdown:SetDisabledValues(Values)
+            Dropdown.DisabledValues = Values or {}
+            Dropdown:BuildDropdownList()
+        end
+        function Dropdown:AddDisabledValues(Values)
+            local List = table.clone(Dropdown.DisabledValues)
+            for _, Value in next, type(Values) == 'table' and Values or { Values } do table.insert(List, Value) end
+            Dropdown:SetDisabledValues(List)
+        end
+        function Dropdown:RefreshPool() Dropdown:BuildDropdownList() end
+        function Dropdown:UpdateColors() Library:UpdateColorsUsingRegistry() end
+        Dropdown.RecalculateListSize, Dropdown.SetDragSelect, Dropdown.SetValueImages, Dropdown.AddValueImages = Blank, Blank, Blank, Blank
+        Dropdown.DisabledValues = Info.DisabledValues or {}
+        Widest()
+        if #Dropdown.DisabledValues > 0 or Info.AutoWidth then Dropdown:BuildDropdownList() end
 
         return Finish(Dropdown, Info, Find(Frames, 'TextLabel'))
     end
@@ -4040,6 +4157,11 @@ do
     function Elements:AddDependencyBox()
         local Box = RawDepBox(self)
         Box.Tab, Box.Side = self.Tab, self.Side
+        function Box:Destroy()
+            local Index = table.find(Library.DependencyBoxes, Box)
+            if Index then table.remove(Library.DependencyBoxes, Index) end
+            Box.Container.Parent:Destroy()
+        end
         return Box
     end
 
@@ -4066,6 +4188,11 @@ do
         end
 
         Box.Holder.Visible = false
+        function Box:Destroy()
+            local Index = table.find(Library.DependencyBoxes, Box)
+            if Index then table.remove(Library.DependencyBoxes, Index) end
+            Box.Holder:Destroy()
+        end
         table.insert(Library.DependencyBoxes, Box)
         return Box
     end
@@ -4137,7 +4264,25 @@ do
         function Element:SetCameraCFrame(Value) Camera.CFrame = Value end
         function Element:GetCameraCFrame() return Camera.CFrame end
         function Element:SetFieldOfView(Value) Camera.FieldOfView = Value end
-        Element.Focus, Element.SetInteractive = Blank, Blank
+        local Distance = 8
+        local function Target()
+            if not Object then return Vector3.new(0, 0, 0) end
+            if Object:IsA('Model') then return Object:GetPivot().Position end
+            return Object.Position
+        end
+        function Element:SetDistance(Value)
+            Distance = Value
+            Camera.CFrame = CFrame.new(Target() - Camera.CFrame.LookVector * Value, Target())
+        end
+        function Element:GetDistance() return Distance end
+        function Element:Zoom(Delta) Element:SetDistance(math.max(0.5, Distance - Delta)) end
+        function Element:Rotate(Yaw, Pitch)
+            local Offset = CFrame.Angles(0, math.rad(Yaw or 0), 0) * CFrame.Angles(math.rad(Pitch or 0), 0, 0)
+            Camera.CFrame = CFrame.new(Target() + (Offset * Camera.CFrame.LookVector) * -Distance, Target())
+        end
+        function Element:LookAt(Position) Camera.CFrame = CFrame.new(Camera.CFrame.Position, Position or Target()) end
+        Element.Focus = function() Element:SetDistance(Distance) end
+        Element.SetInteractive = Blank
         if Info.Object then Element:SetObject(Info.Object, Info.Clone) end
         return Element
     end
@@ -4170,8 +4315,23 @@ do
     function Addons:AddColorPicker(Idx, Info)
         Info = Copy(Info)
         Info.Default = Info.Default or Color3.new(1, 1, 1)
+        local Label = self.TextLabel
         Host(self)
+        local Before, Floating = Snapshot(Label), Snapshot(ScreenGui)
         RawColor(self, Idx, Info)
+        local Parts = Added(Label, Before)
+        for _, Part in next, Added(ScreenGui, Floating) do table.insert(Parts, Part) end
+        local Picker = Options[Idx]
+        Picker.Changed = Picker.Changed or Blank
+        function Picker:Update() Picker:Display() end
+        function Picker:RunChanged()
+            Library:SafeCallback(Picker.Callback, Picker.Value)
+            Library:SafeCallback(Picker.Changed, Picker.Value)
+        end
+        function Picker:Destroy()
+            for _, Part in next, Parts do Part:Destroy() end
+            Options[Idx] = nil
+        end
         return self
     end
 
@@ -4181,10 +4341,42 @@ do
         Info.Text = Info.Text or tostring(Idx)
         if typeof(Info.Default) == 'EnumItem' then Info.Default = Info.Default.Name end
         if Info.Mode == 'Press' then Info.Modes = { 'Press' } end
+        local Label = self.TextLabel
         Host(self)
+        local Before, Floating, Listed = Snapshot(Label), Snapshot(ScreenGui), Snapshot(Library.KeybindContainer)
         RawKey(self, Idx, Info)
+        local Parts = Added(Label, Before)
+        local Entry = Added(Library.KeybindContainer, Listed)
+        for _, Part in next, Added(ScreenGui, Floating) do table.insert(Parts, Part) end
+        for _, Part in next, Entry do table.insert(Parts, Part) end
         local Picker = Options[Idx]
+        local Shown = true
+        local RawUpdate = Picker.Update
+        function Picker:Update()
+            RawUpdate(Picker)
+            if not Shown then
+                for _, Part in next, Entry do Part.Visible = false end
+            end
+        end
+        function Picker:Display() Picker:Update() end
         function Picker:SetText(Text) Info.Text = Text; Picker:Update() end
+        function Picker:SetMenuVisibility(Visible)
+            Shown = Visible
+            for _, Part in next, Entry do Part.Visible = Visible end
+            Picker:Update()
+        end
+        function Picker:RunChanged()
+            Library:SafeCallback(Picker.ChangedCallback, Picker.Value, Picker.Modifiers)
+            Library:SafeCallback(Picker.Changed, Picker.Value, Picker.Modifiers)
+        end
+        function Picker:Destroy()
+            Picker.Value = 'None'
+            for _, Part in next, Parts do Part:Destroy() end
+            Options[Idx] = nil
+        end
+        Picker.Modifiers = {}
+        Picker.Changed, Picker.Clicked = Picker.Changed or Blank, Picker.Clicked or Blank
+        if Info.DefaultModifiers then Picker:SetValue({ Picker.Value, Picker.Mode, Info.DefaultModifiers }) end
         return self
     end
 
@@ -4199,14 +4391,27 @@ do
         local Data = type(Info) == 'table' and table.clone(Info) or { Description = tostring(Info), Time = Time }
 
         local function Compose()
-            local Text = tostring(Data.Description or '')
+            local function Tint(Value, Color)
+                Value = tostring(Value)
+                if not Color or Value == '' then return Value end
+                return string.format('<font color="#%s">%s</font>', Color:ToHex(), Value)
+            end
+            local Text = Tint(Data.Description or '', Data.DescriptionColor)
             if Data.Title and Data.Title ~= '' then
-                Text = Text == '' and tostring(Data.Title) or (tostring(Data.Title) .. ': ' .. Text)
+                Text = Text == '' and Tint(Data.Title, Data.TitleColor) or (Tint(Data.Title, Data.TitleColor) .. ': ' .. Text)
             end
             if Data.Steps then Text = string.format('%s [%d/%d]', Text, Data.Step or 0, Data.Steps) end
             return Text
         end
 
+        if Data.SoundId then
+            local Sound = Instance.new('Sound')
+            Sound.SoundId = type(Data.SoundId) == 'number' and ('rbxassetid://' .. Data.SoundId) or Data.SoundId
+            Sound.Volume = Data.Volume or 1
+            Sound.PlayOnRemove = true
+            Sound.Parent = game:GetService('SoundService')
+            Sound:Destroy()
+        end
         local Persist = Data.Persist or Data.Steps ~= nil or typeof(Data.Time) == 'Instance'
         local Before = Snapshot(Library.NotificationArea)
         RawNotify(Library, Strip(Compose()), Persist and 1e9 or Data.Time)
@@ -4215,6 +4420,7 @@ do
         if Rich(Compose()) then Label.RichText = true; Label.Text = Compose() end
 
         local Notification = {}
+        function Notification:Resize() end
         local function Refresh()
             if Notification.Destroyed then return end
             local X, Y = Library:GetTextBounds(Strip(Compose()), Library.Font, 14)
@@ -4285,6 +4491,7 @@ do
         local Button = Fake:AddButton({ Text = tostring(Text), Func = function() Library:SafeCallback(Func, Draggable) end })
         function Draggable:SetText(Value) Button:SetText(Value) end
         function Draggable:Destroy() Holder:Destroy() end
+        Draggable.Holder = Holder
         return Draggable
     end
 
@@ -4321,14 +4528,17 @@ do
         end
     end
 
-    Library.KeybindMenu = setmetatable({}, {
-        __index = function(_, Key)
-            if Key == 'SetVisible' then
-                return function(_, Visible) Library.KeybindFrame.Visible = Visible end
-            end
-            return Blank
-        end,
-    })
+    local KeybindMenu = { Collapsed = false }
+
+    function KeybindMenu:SetVisible(Visible) Library.KeybindFrame.Visible = Visible end
+    function KeybindMenu:SetCollapsed(Collapsed)
+        KeybindMenu.Collapsed = not not Collapsed
+        Library.KeybindContainer.Visible = not KeybindMenu.Collapsed
+    end
+    function KeybindMenu:ToggleCollapsed() KeybindMenu:SetCollapsed(not KeybindMenu.Collapsed) end
+    function KeybindMenu:Destroy() Library.KeybindFrame.Visible = false end
+    KeybindMenu.SetVisibilityControl, KeybindMenu.SetSettingsOpen, KeybindMenu.ToggleSettings, KeybindMenu.RefreshSettings = Blank, Blank, Blank, Blank
+    Library.KeybindMenu = KeybindMenu
 
     Library.AddTooltip = Library.AddToolTip
     Library.MouseIsOverFrame = Library.IsMouseOverFrame
@@ -4339,6 +4549,282 @@ do
     function Library:GetLighterColor(Color)
         local H, S, V = Color:ToHSV()
         return Color3.fromHSV(H, math.max(0, S - 0.1), math.min(1, V + 0.1))
+    end
+
+
+    local Modifiers = { LeftControl = 'Ctrl', RightControl = 'RCtrl', LeftShift = 'Shift', RightShift = 'RShift', LeftAlt = 'Alt', RightAlt = 'RAlt', Tab = 'Tab', CapsLock = 'Caps' }
+
+    function Library:IsModifier(Key) return Modifiers[Key] ~= nil end
+
+    function Library:HeldModifiers(Except)
+        local List = {}
+        for _, Name in next, { 'LeftControl', 'RightControl', 'LeftShift', 'RightShift', 'LeftAlt', 'RightAlt' } do
+            if Name ~= Except and InputService:IsKeyDown(Enum.KeyCode[Name]) then table.insert(List, Name) end
+        end
+        return List
+    end
+
+    function Library:ModifiersHeld(List)
+        for _, Name in next, List or {} do
+            if not InputService:IsKeyDown(Enum.KeyCode[tostring(Name):gsub('Enum%.KeyCode%.', '')]) then return false end
+        end
+        return true
+    end
+
+    function Library:KeyText(Key, List)
+        local Text = ''
+        for _, Name in next, List or {} do Text = Text .. (Modifiers[Name] or tostring(Name)) .. '+' end
+        return Text .. tostring(Key)
+    end
+
+    function Library:KeyAllowed(Info, Key)
+        if Key == 'None' then return true end
+        if Info.Blacklisted and table.find(Info.Blacklisted, Key) then return false end
+        if Info.Whitelisted and #Info.Whitelisted > 0 and not table.find(Info.Whitelisted, Key) then return false end
+        for _, Name in next, Library:HeldModifiers(Key) do
+            if Info.BlacklistedModifiers and table.find(Info.BlacklistedModifiers, Name) then return false end
+            if Info.WhitelistedModifiers and #Info.WhitelistedModifiers > 0 and not table.find(Info.WhitelistedModifiers, Name) then return false end
+        end
+        return true
+    end
+
+    function Library:DropdownText(Info, Value, Display)
+        local Format = Info.FormatListValue
+        if Display then Format = Info.FormatDisplayValue end
+        Format = Format or Info.FormatValue
+        if Format then return tostring(Format(Value)) end
+        if Info.Labels and Info.Labels[Value] ~= nil then return tostring(Info.Labels[Value]) end
+        return tostring(Value)
+    end
+
+    function Library:PromptSlider(Slider, Parent)
+        local Box = Library:Create('TextBox', {
+            BackgroundColor3 = Library.MainColor; BorderColor3 = Library.AccentColor; Size = UDim2.new(1, 0, 1, 0);
+            Font = Library.Font; Text = tostring(Slider.Value); TextColor3 = Library.FontColor; TextSize = 14; ZIndex = 12; Parent = Parent;
+        })
+        Box:CaptureFocus()
+        Box.FocusLost:Connect(function(Enter)
+            local Number = tonumber(Box.Text)
+            Box:Destroy()
+            if Enter and Number then Slider:SetValue(Number) end
+        end)
+        return Box
+    end
+
+    local Floating
+    local function Overlay()
+        if not Floating then
+            Floating = Instance.new('ScreenGui')
+            Floating.ZIndexBehavior = Enum.ZIndexBehavior.Global
+            Floating.DisplayOrder = 10
+            Floating.Parent = game:GetService('CoreGui')
+            table.insert(Unloaders, function() Floating:Destroy() end)
+        end
+        return Floating
+    end
+
+    function Library:ExtendPopOut(Object, Holder, Info)
+        local Home, Order, Draggable = nil, 0, false
+        Object.PopOutWidth, Object.MaxPopOutHeight = Info.PopOutWidth, Info.MaxPopOutHeight
+        function Object:SetPoppedOut(State)
+            State = not not State
+            if State == (Object.PoppedOut == true) then return end
+            Object.PoppedOut = State
+            if State then
+                Home, Order = Holder.Parent, Holder.LayoutOrder
+                local Width = Object.PopOutWidth or Holder.AbsoluteSize.X
+                Holder.Parent = Overlay()
+                Holder.Position = UDim2.fromOffset(120, 120)
+                Holder.Size = UDim2.fromOffset(Width, Holder.Size.Y.Offset)
+                if not Draggable then Draggable = true; Library:MakeDraggable(Holder) end
+            else
+                Holder.Parent = Home
+                Holder.LayoutOrder = Order
+                Holder.Position = UDim2.new(0, 0, 0, 0)
+                Holder.Size = UDim2.new(1, 0, 0, Holder.Size.Y.Offset)
+            end
+        end
+        function Object:TogglePoppedOut() Object:SetPoppedOut(not Object.PoppedOut) end
+        function Object:SetPopOutWidth(Value) Object.PopOutWidth = Value end
+        function Object:SetMaxPopOutHeight(Value) Object.MaxPopOutHeight = Value end
+    end
+
+    function Library:NestTabbox(Parent, Info)
+        if type(Info) ~= 'table' then Info = { Name = Info } end
+        local Tabbox = Parent.Tab:AddTabbox({ Side = Parent.Side, Name = Info.Name })
+        Tabbox.Holder.Parent = Parent.Container
+        local Gap = Library:Create('Frame', { BackgroundTransparency = 1; Size = UDim2.new(1, 0, 0, 5); Parent = Parent.Container })
+        Tabbox.Resized = function() Parent:Resize() end
+        local RawDestroy = Tabbox.Destroy
+        function Tabbox:Destroy() RawDestroy(Tabbox); Gap:Destroy(); Parent:Resize() end
+        Parent:Resize()
+        return Tabbox
+    end
+
+    function Library:ExtendBox(Box, Info)
+        local RawResize = Box.Resize
+        local Scroller
+
+        function Box:Resize()
+            RawResize(Box)
+            if Box.PoppedOut then
+                Box.Holder.Size = UDim2.fromOffset(Box.PopOutWidth or Box.Holder.AbsoluteSize.X, Box.Holder.Size.Y.Offset)
+            end
+            if Box.Collapsed then
+                Box.Holder.Size = UDim2.new(Box.Holder.Size.X.Scale, Box.Holder.Size.X.Offset, 0, 24)
+            elseif Scroller then
+                local Full = Box.Holder.Size.Y.Offset
+                local Content = Full - 24
+                Box.Container.Size = UDim2.new(1, -4, 0, Content)
+                Scroller.CanvasSize = UDim2.new(0, 0, 0, Content)
+                local Height = Box.MaxHeight and math.min(Full, Box.MaxHeight) or Full
+                Box.Holder.Size = UDim2.new(Box.Holder.Size.X.Scale, Box.Holder.Size.X.Offset, 0, Height)
+                Scroller.Size = UDim2.new(1, 0, 0, Height - 24)
+            end
+        end
+
+        function Box:SetMaxHeight(Value)
+            Box.MaxHeight = Value
+            if Value and not Scroller then
+                Scroller = Library:Create('ScrollingFrame', {
+                    BackgroundTransparency = 1; BorderSizePixel = 0; Position = Box.Container.Position; ScrollBarThickness = 3;
+                    ScrollBarImageColor3 = Library.AccentColor; ZIndex = 1; Parent = Box.Container.Parent;
+                })
+                Box.Container.Parent = Scroller
+                Box.Container.Position = UDim2.new(0, 4, 0, 0)
+            end
+            Box:Resize()
+        end
+
+        function Box:SetCollapsed(Collapsed)
+            Box.Collapsed = not not Collapsed
+            Box.Container.Visible = not Box.Collapsed
+            if Scroller then Scroller.Visible = not Box.Collapsed end
+            Box:Resize()
+        end
+
+        function Box:AddTabbox(Options_) return Library:NestTabbox(Box, Options_) end
+
+        Library:ExtendPopOut(Box, Box.Holder, Info)
+        if Info.Description then Box:SetDescription(Info.Description) end
+        if Info.MaxHeight then Box:SetMaxHeight(Info.MaxHeight) end
+        if Info.Collapsed then Box:SetCollapsed(true) end
+        if Info.Visible == false then Box:SetVisible(false) end
+    end
+
+    Library.Cursor = setmetatable({}, { __index = function() return Blank end })
+    for _, Name in next, { 'AddBlank', 'MakeResizable', 'MakeBoxPopOut', 'PlayTabAnimation', 'UpdateNotificationPositions', 'ChangeCursorCrossColor', 'ChangeCursorIcon', 'ChangeCursorIconColor', 'ChangeCursorIconSize', 'ResetCursorCross', 'ResetCursorIcon' } do
+        Library[Name] = Blank
+    end
+
+    function Library:GetBetterColor(Color, Add)
+        local Function = (Color.R * 0.299 + Color.G * 0.587 + Color.B * 0.114) > 0.5 and -1 or 1
+        local Amount = (Add or 0) / 255 * Function
+        return Color3.new(math.clamp(Color.R + Amount, 0, 1), math.clamp(Color.G + Amount, 0, 1), math.clamp(Color.B + Amount, 0, 1))
+    end
+
+    function Library:GetKeyString(Key)
+        if typeof(Key) == 'EnumItem' then return Key.Name end
+        return tostring(Key)
+    end
+
+    function Library:IsInsideFrame(Frame, Position)
+        local Point, Size = Frame.AbsolutePosition, Frame.AbsoluteSize
+        return Position.X >= Point.X and Position.X <= Point.X + Size.X and Position.Y >= Point.Y and Position.Y <= Point.Y + Size.Y
+    end
+
+    function Library:Validate(Table, Template)
+        if type(Table) ~= 'table' then return table.clone(Template) end
+        for Key, Value in next, Template do
+            if Table[Key] == nil then Table[Key] = Value end
+        end
+        return Table
+    end
+
+    function Library:MakeLine(Frame, Info)
+        local Line = Library:Create('Frame', {
+            AnchorPoint = Info.AnchorPoint or Vector2.new(0, 0); BackgroundColor3 = Library.OutlineColor; BorderSizePixel = 0;
+            Position = Info.Position; Size = Info.Size; ZIndex = Info.ZIndex or Frame.ZIndex; Parent = Frame;
+        })
+        Library:AddToRegistry(Line, { BackgroundColor3 = 'OutlineColor' })
+        return Line
+    end
+
+    function Library:MakeOutline(Frame)
+        local Stroke = Library:Create('UIStroke', { Color = Library.OutlineColor; Thickness = 1; Parent = Frame })
+        Library:AddToRegistry(Stroke, { Color = 'OutlineColor' })
+        return Stroke
+    end
+    Library.AddOutline = Library.MakeOutline
+
+    function Library:MakeCover(Holder, Place)
+        return Library:Create('Frame', { BackgroundColor3 = Library.MainColor; BorderSizePixel = 0; Size = UDim2.new(1, 0, 0, 4); Parent = Holder })
+    end
+
+    function Library:CreateIcon(Icon, Properties, IsButton)
+        local Object = Instance.new(IsButton and 'ImageButton' or 'ImageLabel')
+        Object.BackgroundTransparency = 1
+        Object.Image = type(Icon) == 'number' and ('rbxassetid://' .. Icon) or tostring(Icon or '')
+        for Key, Value in next, Properties or {} do Object[Key] = Value end
+        return Object
+    end
+
+    function Library:ApplyIcon(Target, Icon)
+        Target.Image = type(Icon) == 'number' and ('rbxassetid://' .. Icon) or tostring(Icon or '')
+    end
+    Library.ApplyLucideIcon = Library.ApplyIcon
+
+    function Library:AddDraggableImageButton(Image, Func)
+        local Button = Library:AddDraggableButton(' ', Func)
+        Button.Holder.Size = UDim2.fromOffset(34, 34)
+        Library:CreateIcon(Image, { Size = UDim2.new(1, -8, 1, -8), Position = UDim2.fromOffset(4, 4), ZIndex = 12, Parent = Button.Holder })
+        return Button
+    end
+
+    function Library:AddDraggableMenu(Title)
+        local Holder = Library:Create('Frame', {
+            BackgroundColor3 = Library.MainColor; BorderColor3 = Library.OutlineColor; Position = UDim2.fromOffset(120, 160);
+            Size = UDim2.fromOffset(200, 24); ZIndex = 5; Parent = ScreenGui;
+        })
+        Library:AddToRegistry(Holder, { BackgroundColor3 = 'MainColor'; BorderColor3 = 'OutlineColor' })
+        Library:CreateLabel({ Position = UDim2.fromOffset(6, 2); Size = UDim2.new(1, -12, 0, 18); Text = tostring(Title or ''); TextSize = 14; ZIndex = 6; Parent = Holder })
+        local Container = Library:Create('Frame', { BackgroundTransparency = 1; Position = UDim2.fromOffset(4, 22); Size = UDim2.new(1, -8, 0, 0); ZIndex = 6; Parent = Holder })
+        local Layout = Library:Create('UIListLayout', { SortOrder = Enum.SortOrder.LayoutOrder; Parent = Container })
+        Layout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(function()
+            Holder.Size = UDim2.fromOffset(200, 26 + Layout.AbsoluteContentSize.Y)
+        end)
+        Library:MakeDraggable(Holder)
+        return Holder, Container
+    end
+
+    function Library:AddContextMenu(Anchor, Size, Offset, List, Callback)
+        local Menu = Library:Create('Frame', {
+            BackgroundColor3 = Library.MainColor; BorderColor3 = Library.OutlineColor; Visible = false; ZIndex = 14; Parent = ScreenGui;
+        })
+        Library:AddToRegistry(Menu, { BackgroundColor3 = 'MainColor'; BorderColor3 = 'OutlineColor' })
+        local Context = { Menu = Menu, Active = false }
+        local Current = type(Offset) == 'function' and Offset() or Offset or { 0, 0 }
+        function Context:SetSize(Value)
+            Value = type(Value) == 'function' and Value() or Value
+            if Value then Menu.Size = Value end
+        end
+        function Context:SetPosition(Value) Current = Value or Current end
+        Context.SetOffset = Context.SetPosition
+        function Context:Open()
+            local Point = Anchor.AbsolutePosition
+            Menu.Position = UDim2.fromOffset(Point.X + Current[1], Point.Y + Anchor.AbsoluteSize.Y + Current[2])
+            Context:SetSize(Size)
+            Menu.Visible, Context.Active = true, true
+            if Callback then Callback(true) end
+        end
+        function Context:Close()
+            Menu.Visible, Context.Active = false, false
+            if Callback then Callback(false) end
+        end
+        function Context:Toggle()
+            if Context.Active then Context:Close() else Context:Open() end
+        end
+        return Context
     end
 
     function Library:OnUnload(Callback) table.insert(Unloaders, Callback) end
@@ -4465,7 +4951,8 @@ do
                 end
                 function Box:ToggleCollapsed() Box:SetCollapsed(not Box.Collapsed) end
                 function Box:Destroy() Box.Holder:Destroy() end
-                Box.SetMaxHeight = Blank
+                Box.RefreshBoxHolderLayout, Box.RefreshPopOutPlaceholder = Blank, Blank
+                Library:ExtendBox(Box, Info)
                 return Box
             end
 
@@ -4483,6 +4970,24 @@ do
                     return BoxTab
                 end
                 function Tabbox:Destroy() Holder:Destroy() end
+                Tabbox.Holder = Holder
+                local RawAdd = Tabbox.AddTab
+                function Tabbox:AddTab(Name)
+                    local Page = RawAdd(Tabbox, Name)
+                    local RawPageResize = Page.Resize
+                    function Page:Resize()
+                        RawPageResize(Page)
+                        if Tabbox.Resized then Tabbox.Resized() end
+                    end
+                    function Page:AddTabbox(Info) return Library:NestTabbox(Page, Info) end
+                    function Page:Destroy() Holder:Destroy() end
+                    Page.SetMaxHeight, Page.UpdateCorners = Blank, Blank
+                    return Page
+                end
+                function Tabbox:Resize() end
+                Tabbox.UpdateCorners, Tabbox.RefreshPopOutPlaceholder = Blank, Blank
+                Library:ExtendPopOut(Tabbox, Holder, type(Info) == 'table' and Info or {})
+                Tabbox.SetMaxHeight = Blank
                 return Tabbox
             end
 
@@ -4540,7 +5045,7 @@ do
                 Relayout(Row)
             end
             function Tab:Hide() Tab:HideTab() end
-            Tab.SetIcon, Tab.Resize, Tab.RefreshSides = Blank, Blank, Blank
+            Tab.SetIcon, Tab.Resize, Tab.RefreshSides, Tab.Hover, Tab.UpdateTabInfo = Blank, Blank, Blank, Blank, Blank
         end
 
         local function SubRow(Parent)
@@ -4643,9 +5148,10 @@ do
             local Info = type(First) == 'table' and First or { Name = First, Icon = Icon }
             local Tab = Window:AddTab({ Name = Info.Name or 'Key', Order = Info.Order })
             local Box = Tab:AddGroupbox({ Side = 1, Name = Info.Name or 'Key' })
-            for _, Method in next, { 'AddLabel', 'AddButton', 'AddDivider', 'AddInput', 'AddToggle', 'AddSlider', 'AddDropdown', 'AddImage' } do
+            for _, Method in next, { 'AddLabel', 'AddButton', 'AddDivider', 'AddInput', 'AddToggle', 'AddSlider', 'AddDropdown', 'AddImage', 'AddCheckbox', 'AddDependencyBox', 'AddDependencyGroupbox', 'AddUIPassthrough', 'AddVideo', 'AddViewport' } do
                 Tab[Method] = function(_, ...) return Box[Method](Box, ...) end
             end
+            Tab.UpdateCorners = Blank
             local Keys = 0
             function Tab:AddKeyBox(A, B)
                 Keys += 1
@@ -4741,7 +5247,7 @@ do
         function Window:SetAlwaysOnTop(Enabled) ScreenGui.DisplayOrder = Enabled and 999999 or 0 end
         function Window:IsSidebarCompacted() return false end
         function Window:GetSidebarWidth() return 0 end
-        for _, Method in next, { 'SetFooter', 'SetBackgroundImage', 'SetCornerRadius', 'SetSnapping', 'SetAnimations', 'SetCompact', 'SetSidebarWidth', 'ShowTabInfo', 'HideTabInfo' } do
+        for _, Method in next, { 'SetFooter', 'SetBackgroundImage', 'SetCornerRadius', 'SetSnapping', 'SetAnimations', 'SetCompact', 'SetSidebarWidth', 'ShowTabInfo', 'HideTabInfo', 'RefreshTitleSize' } do
             Window[Method] = Blank
         end
     end
@@ -4769,9 +5275,13 @@ do
         end
 
         if type(Config) == 'table' and Config.NotifySide then Library:SetNotifySide(Config.NotifySide) end
-        if InputService.TouchEnabled and not InputService.KeyboardEnabled then
-            Library:AddDraggableButton('Toggle UI', function() Library.Toggle() end)
+        local Options_ = type(Config) == 'table' and Config or {}
+        if InputService.TouchEnabled and not InputService.KeyboardEnabled and Options_.ShowMobileButtons ~= false then
+            local Button = Library:AddDraggableButton('Toggle UI', function() Library.Toggle() end)
+            if Options_.MobileButtonsSide == 'Right' then Button.Holder.Position = UDim2.new(1, -110, 0, 60) end
         end
+        if Options_.Font then Library:SetFont(Options_.Font) end
+        if Options_.AlwaysOnTop then Window:SetAlwaysOnTop(true) end
         return Window
     end
 end
