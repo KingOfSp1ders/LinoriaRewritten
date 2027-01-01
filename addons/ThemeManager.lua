@@ -289,4 +289,80 @@ local ThemeManager = {} do
 	ThemeManager:BuildFolderTree()
 end
 
+do
+	local http = game:GetService('HttpService')
+	local fields = { 'FontColor', 'MainColor', 'AccentColor', 'BackgroundColor', 'OutlineColor' }
+
+	function ThemeManager:ApplyThemeData(data)
+		if type(data) ~= 'table' then return false, 'invalid theme data' end
+
+		for _, field in next, fields do
+			local value = data[field]
+
+			if type(value) == 'string' then value = Color3.fromHex(value) end
+
+			if typeof(value) == 'Color3' then
+				self.Library[field] = value
+				if Options[field] then Options[field]:SetValueRGB(value) end
+			end
+		end
+
+		self:ThemeUpdate()
+		return true
+	end
+
+	function ThemeManager:SetDefaultTheme(theme) self:ApplyThemeData(theme) end
+
+	function ThemeManager:SaveJSON()
+		local data = {}
+
+		for _, field in next, fields do data[field] = self.Library[field]:ToHex() end
+
+		local success, encoded = pcall(http.JSONEncode, http, data)
+		if not success then return '', false, 'failed to encode data' end
+
+		return encoded, true
+	end
+
+	function ThemeManager:LoadJSON(content)
+		local success, decoded = pcall(http.JSONDecode, http, content or '')
+		if not success then return false, 'decode error' end
+
+		return self:ApplyThemeData(decoded)
+	end
+
+	function ThemeManager:Delete(name)
+		if not name or name == '' then return false, 'no theme is selected' end
+		delfile(self.Folder .. '/themes/' .. name .. '.json')
+		return true
+	end
+
+	function ThemeManager:DeleteDefaultTheme()
+		delfile(self.Folder .. '/themes/default.txt')
+		return true
+	end
+
+	function ThemeManager:GetPaths() return { self.Folder, self.Folder .. '/themes' } end
+	function ThemeManager:CheckFolderTree() self:BuildFolderTree() end
+
+	function ThemeManager:GetContrastReport()
+		local function light(color)
+			local function part(v) return v <= 0.03928 and v / 12.92 or ((v + 0.055) / 1.055) ^ 2.4 end
+			return 0.2126 * part(color.R) + 0.7152 * part(color.G) + 0.0722 * part(color.B)
+		end
+
+		local worst
+
+		for _, name in next, { 'BackgroundColor', 'MainColor' } do
+			local a, b = light(self.Library.FontColor), light(self.Library[name])
+			local ratio = (math.max(a, b) + 0.05) / (math.min(a, b) + 0.05)
+			if not worst or ratio < worst.Ratio then worst = { Ratio = ratio, PairName = name, Passes = ratio >= 4.5 } end
+		end
+
+		return worst
+	end
+
+	function ThemeManager:UpdateContrastWarning() end
+end
+
 return ThemeManager

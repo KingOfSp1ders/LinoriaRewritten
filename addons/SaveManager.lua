@@ -91,11 +91,11 @@ local SaveManager = {} do
 		},
 		KeyPicker = {
 			Save = function(idx, object)
-				return { type = 'KeyPicker', idx = idx, mode = object.Mode, key = object.Value }
+				return { type = 'KeyPicker', idx = idx, mode = object.Mode, key = object.Value, modifiers = object.Modifiers }
 			end,
 			Load = function(idx, data)
 				if Options[idx] then 
-					Options[idx]:SetValue({ data.key, data.mode })
+					Options[idx]:SetValue({ data.key, data.mode, data.modifiers })
 				end
 			end,
 		},
@@ -343,6 +343,74 @@ local SaveManager = {} do
 	end
 
 	SaveManager:BuildFolderTree()
+end
+
+do
+	local http = game:GetService('HttpService')
+
+	function SaveManager:SaveJSON(name)
+		local data = { name = name or '', objects = {} }
+
+		for _, list in next, { Toggles, Options } do
+			for idx, object in next, list do
+				if self.Parser[object.Type] and not self.Ignore[idx] then
+					table.insert(data.objects, self.Parser[object.Type].Save(idx, object))
+				end
+			end
+		end
+
+		local success, encoded = pcall(http.JSONEncode, http, data)
+		if not success then return '', false, 'failed to encode data' end
+
+		return encoded, true
+	end
+
+	function SaveManager:LoadJSON(content)
+		local success, decoded = pcall(http.JSONDecode, http, content or '')
+		if not success or type(decoded) ~= 'table' or type(decoded.objects) ~= 'table' then return false, 'decode error' end
+
+		local objects = decoded.objects
+
+		if self.UseLoadingOrder and self.LoadingOrder then
+			local function rank(object) return table.find(self.LoadingOrder, object.type) or math.huge end
+			table.sort(objects, function(a, b) return rank(a) < rank(b) end)
+		end
+
+		for _, option in next, objects do
+			if self.Parser[option.type] and not self.Ignore[option.idx] then
+				task.spawn(self.Parser[option.type].Load, option.idx, option)
+			end
+		end
+
+		return true
+	end
+
+	function SaveManager:Load(name)
+		if not name then return false, 'no config file is selected' end
+
+		local file = self:SettingsPath() .. '/' .. name .. '.json'
+		if not isfile(file) then return false, 'invalid file' end
+
+		return self:LoadJSON(readfile(file))
+	end
+
+	function SaveManager:SetLoadingOrder(enabled, order)
+		self.UseLoadingOrder = enabled == true
+		self.LoadingOrder = type(order) == 'table' and order or self.LoadingOrder
+	end
+
+	function SaveManager:GetAutoloadConfig()
+		local path = self:SettingsPath() .. '/autoload.txt'
+		if not isfile(path) then return 'none', false, 'no autoload config is set' end
+		return readfile(path), true
+	end
+
+	function SaveManager:GetPaths()
+		return { self.Folder, self.Folder .. '/themes', self.Folder .. '/settings', self:SettingsPath() }
+	end
+
+	function SaveManager:CheckFolderTree() self:BuildFolderTree() end
+	function SaveManager:CheckSubFolder() self:BuildFolderTree() end
 end
 
 return SaveManager
